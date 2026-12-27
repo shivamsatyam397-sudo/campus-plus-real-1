@@ -18,6 +18,12 @@ async function q(request) {
   if (error) throw error;
   return data;
 }
+// Photo delete fail ho to bhi issue/user delete ho chuka hota hai, isliye error sirf console mein
+async function removePhotos(paths) {
+  if (!paths.length) return;
+  const { error } = await db.storage.from("photos").remove(paths);
+  if (error) console.warn(error.message);
+}
 function onSubmit(sel, work) {
   const form = $(sel);
   if (form) form.onsubmit = async (e) => {
@@ -39,9 +45,10 @@ const grid = (list) => list.length ? `<div class="grid">${list.map(card).join(""
 function nav() {
   document.body.className = me ? "with-sidebar" : "";
   header.className = me ? "sidebar" : "topbar";
+  const ok = me && (me.approved || me.role === "admin");
   header.innerHTML = `<a class="logo" href="#">Campus<span>Pulse</span></a>
     <button class="menu-btn" aria-label="Menu">☰</button><nav><a href="#">Home</a>` + (me
-    ? `<a href="#mine">Dashboard</a><a href="#issues">All issues</a><a href="#new">Report an issue</a>
+    ? `${ok ? `<a href="#mine">Dashboard</a><a href="#issues">All issues</a><a href="#new">Report an issue</a><a href="#profile">My profile</a>` : ""}
        ${me.role === "admin" ? `<a href="#admin">Admin</a>` : ""}<button class="link-btn" id="out">Logout</button>
        <small class="who">${esc(me.name)} (${me.role})</small>`
     : `<a href="#login">Login</a><a class="btn" href="#register">Register</a>`) + `</nav>`;
@@ -52,13 +59,34 @@ function nav() {
 const pages = {
   async home() {
     const s = await q(db.rpc("public_stats"));
-    const latest = me ? await q(db.from("issues").select(ISSUE).order("id", { ascending:false }).limit(6)) : null;
+    const latest = me && (me.approved || me.role === "admin") ? await q(db.from("issues").select(ISSUE).order("id", { ascending:false }).limit(6)) : null;
     main.innerHTML = `<section class="hero"><h1>Campus problems, reported and resolved.</h1>
       <p>Report classroom, Wi-Fi, electricity, water, library and lab issues, and track every step.</p>
       <a class="btn big" href="#new">Report an Issue</a></section>
       <section class="stats">${[["total","Total reported"],["pending","Pending"],["active","Being worked on"],["resolved","Resolved"]]
         .map(([k, l]) => `<div class="card stat"><strong>${s[k]}</strong>${l}</div>`).join("")}</section>
       ${latest ? `<h2>Latest issues</h2>${grid(latest)}` : ""}`;
+  },
+  pending() {
+    main.innerHTML = `<div class="card narrow"><h1>Waiting for approval</h1>
+      <p>Your account (${esc(me.email)}) is waiting for admin approval.</p><button class="btn" id="check">Check again</button></div>`;
+    $("#check").onclick = () => route();
+  },
+  async profile() {
+    const [req] = await q(db.rpc("my_change"));
+    const v = req || me;
+    main.innerHTML = `<h1>My profile</h1><form class="card form narrow" id="pf">
+      <p>Current: <strong>${esc(me.name)}</strong> · ${esc(me.email)} · College ID: ${esc(me.college_id || "-")}</p>
+      ${req ? `<p class="muted">Your change request is waiting for admin approval. Submitting again replaces it.</p>` : ""}
+      <label>Name<input name="name" required minlength="2" maxlength="80" value="${esc(v.name)}"></label>
+      <label>Login email<input type="email" name="email" required value="${esc(v.email)}"></label>
+      <label>Roll number / College ID<input name="college_id" maxlength="40" value="${esc(v.college_id)}"></label>
+      <button class="btn">Send for approval</button></form>`;
+    onSubmit("#pf", async (d) => {
+      await q(db.rpc("request_change", { p_name: d.name, p_email: d.email, p_college_id: d.college_id }));
+      await route();
+      flash("Request sent to admin.", "success");
+    });
   },
   register() { auth(true); },
   login() { auth(false); },
@@ -123,15 +151,17 @@ const pages = {
       <p>Assigned to: <strong>${esc(i.assignee?.name || "Not assigned")}</strong></p>
       <div class="row"><button class="btn" data-t="supports">${mine("supports") ? "Supported ✓" : "Support"} (${i.supports.length})</button>
       <button class="btn" data-t="volunteers">${mine("volunteers") ? "Leave volunteering" : "Volunteer"} (${i.volunteers.length})</button></div>
-      <p class="muted small">${i.volunteers.map((v) => esc(v.profiles.name)).join(", ")}</p></article>
+      <p class="muted small">${i.volunteers.map((v) => esc(v.profiles.name)).join(", ")}</p>
+      ${me.role === "admin" || i.created_by === me.id ? `<button class="btn danger" id="del">Delete issue</button>` : ""}</article>
       ${me.role === "admin" ? `<form class="card form" id="as"><h2>Assign staff</h2><select name="staff">
-        ${opts([["","Not assigned"], ...users.filter((u) => u.role === "staff").map((u) => [u.id, u.name])], i.assigned_to || "")}</select><button class="btn">Save</button></form>` : ""}
+        ${opts([["","Not assigned"], ...users.filter((u) => u.role === "staff" && u.approved).map((u) => [u.id, u.name])], i.assigned_to || "")}</select><button class="btn">Save</button></form>` : ""}
       ${canUpdate ? `<form class="card form" id="up"><h2>Update status</h2><select name="status">${opts(Object.entries(ST), i.status)}</select>
         <input name="note" maxlength="500" placeholder="Note (optional)"><button class="btn">Update</button></form>` : ""}
       <h2>History</h2><ul class="card list">${history.map((h) => `<li><strong>${ST[h.status]}</strong> ${esc(h.note)}
-        <span class="muted small">${esc(h.profiles.name)} · ${date(h.created_at)}</span></li>`).join("")}</ul>
+        <span class="muted small">${esc(h.profiles?.name || "Deleted user")} · ${date(h.created_at)}</span></li>`).join("")}</ul>
       <h2>Comments</h2><ul class="card list">${comments.map((c) => `<li><strong>${esc(c.profiles.name)}</strong>
-        <span class="muted small">(${c.profiles.role}) ${date(c.created_at)}</span><p class="pre">${esc(c.message)}</p></li>`).join("") || "<li>No comments yet.</li>"}</ul>
+        <span class="muted small">(${c.profiles.role}) ${date(c.created_at)}</span><p class="pre">${esc(c.message)}</p>
+        ${me.role === "admin" || c.user_id === me.id ? `<button class="btn danger" data-cdel="${c.id}">Delete</button>` : ""}</li>`).join("") || "<li>No comments yet.</li>"}</ul>
       <form class="card form" id="cm"><label>Add a comment<textarea name="message" required maxlength="1000"></textarea></label><button class="btn">Post</button></form>`;
     document.querySelectorAll("[data-t]").forEach((b) => b.onclick = async () => {
       b.disabled = true;
@@ -141,31 +171,87 @@ const pages = {
         await route();
       } catch (err) { flash(err.message); b.disabled = false; }
     });
+    if ($("#del")) $("#del").onclick = async (e) => {
+      if (!confirm(`Delete issue "${i.title}"? Its comments and history will also be deleted. This cannot be undone.`)) return;
+      e.target.disabled = true;
+      try {
+        const gone = await q(db.from("issues").delete().eq("id", i.id).select("id"));
+        if (!gone.length) throw new Error("Issue was not deleted.");
+        if (i.image_path) await removePhotos([i.image_path]);
+        location.hash = "issues";
+      } catch (err) { flash(err.message); e.target.disabled = false; }
+    };
+    document.querySelectorAll("[data-cdel]").forEach((b) => b.onclick = async () => {
+      if (!confirm("Delete this comment?")) return;
+      b.disabled = true;
+      try {
+        const gone = await q(db.from("comments").delete().eq("id", b.dataset.cdel).select("id"));
+        if (!gone.length) throw new Error("Comment was not deleted.");
+        await route();
+      } catch (err) { flash(err.message); b.disabled = false; }
+    });
     onSubmit("#as", async (d) => { await q(db.rpc("assign_issue", { p_issue: i.id, p_staff: d.staff || null })); await route(); });
     onSubmit("#up", async (d) => { await q(db.rpc("set_status", { p_issue: i.id, p_status: d.status, p_note: d.note })); await route(); });
     onSubmit("#cm", async (d) => { await q(db.from("comments").insert({ issue_id: i.id, message: d.message.trim() })); await route(); });
   },
   async admin() {
-    const users = await q(db.rpc("admin_users"));
-    main.innerHTML = `<h1>Users and roles</h1><div class="card table-wrap"><table><tr><th>Name</th><th>Email</th><th>Role</th></tr>
-      ${users.map((u) => `<tr><td>${esc(u.name)}</td><td>${esc(u.email)}</td><td>${u.role === "admin" ? "admin"
-        : `<select data-u="${u.id}">${opts([["student","student"],["staff","staff"]], u.role)}</select>`}</td></tr>`).join("")}</table></div>`;
-    document.querySelectorAll("[data-u]").forEach((s) => s.onchange = async () => {
-      try { await q(db.rpc("set_role", { p_user: s.dataset.u, p_role: s.value })); flash("Role updated.", "success"); }
-      catch (err) { flash(err.message); }
+    const [users, changes] = await Promise.all([q(db.rpc("admin_users")), q(db.rpc("admin_changes"))]);
+    const waiting = users.filter((u) => !u.approved && u.role !== "admin");
+    const active = users.filter((u) => !waiting.includes(u));
+    const byId = Object.fromEntries(users.map((u) => [u.id, u]));
+    const info = (u) => `${esc(u.name)}<br>${esc(u.email)}<br>ID: ${esc(u.college_id || "-")}`;
+    const delBtn = (u, label) => `<button class="btn danger" data-del="${u.id}" data-name="${esc(u.name)}">${label}</button>`;
+    main.innerHTML = `<h1>Admin</h1>
+      <h2>New accounts waiting (${waiting.length})</h2><div class="card table-wrap"><table><tr><th>User</th><th>Action</th></tr>
+      ${waiting.map((u) => `<tr><td>${info(u)}</td><td><button class="btn" data-ok="${u.id}">Approve</button> ${delBtn(u, "Reject")}</td></tr>`).join("")}</table></div>
+      <h2>Profile change requests (${changes.length})</h2><div class="card table-wrap"><table><tr><th>Current</th><th>Requested</th><th>Action</th></tr>
+      ${changes.map((c, n) => `<tr><td>${info(byId[c.user_id])}</td><td>${info(c)}</td>
+        <td><button class="btn" data-req="${n}" data-yes="1">Approve</button> <button class="btn danger" data-req="${n}">Reject</button></td></tr>`).join("")}</table></div>
+      <h2>Users and roles</h2><div class="card table-wrap"><table><tr><th>User</th><th>Role</th><th>Action</th></tr>
+      ${active.map((u) => `<tr><td>${info(u)}</td><td>${u.role === "admin" ? "admin"
+        : `<select data-u="${u.id}">${opts([["student","student"],["staff","staff"]], u.role)}</select>`}</td>
+        <td>${u.role === "admin" ? "" : delBtn(u, "Delete")}</td></tr>`).join("")}</table></div>`;
+    const act = (sel, event, work) => document.querySelectorAll(sel).forEach((el) => el[event] = async () => {
+      el.disabled = true;
+      try {
+        const msg = await work(el);
+        if (msg) { await route(); flash(msg, "success"); }
+      } catch (err) { flash(err.message); }
+      el.disabled = false;
+    });
+    act("[data-u]", "onchange", async (el) => {
+      await q(db.rpc("set_role", { p_user: el.dataset.u, p_role: el.value }));
+      return "Role updated.";
+    });
+    act("[data-ok]", "onclick", async (el) => {
+      await q(db.rpc("approve_user", { p_user: el.dataset.ok }));
+      return "User approved.";
+    });
+    act("[data-req]", "onclick", async (el) => {
+      const c = changes[el.dataset.req], ok = !!el.dataset.yes;
+      await q(db.rpc("decide_change", { p_user: c.user_id, p_ok: ok, p_seen: c.created_at }));
+      return ok ? "Change approved." : "Change rejected.";
+    });
+    act("[data-del]", "onclick", async (el) => {
+      if (!confirm(`Delete user "${el.dataset.name}"? Their issues and comments will also be deleted. This cannot be undone.`)) return;
+      const own = await q(db.from("issues").select("image_path").eq("created_by", el.dataset.del).not("image_path", "is", null));
+      await q(db.rpc("delete_user", { p_user: el.dataset.del }));
+      await removePhotos(own.map((i) => i.image_path));
+      return "User deleted.";
     });
   }
 };
 
 function auth(isNew) {
   main.innerHTML = `<form class="card form narrow" id="f"><h1>${isNew ? "Create account" : "Login"}</h1>
-    ${isNew ? `<label>Name<input name="name" required minlength="2" maxlength="80"></label>` : ""}
+    ${isNew ? `<label>Name<input name="name" required minlength="2" maxlength="80"></label>
+    <label>Roll number / College ID<input name="college_id" required maxlength="40"></label>` : ""}
     <label>Email<input type="email" name="email" required></label>
     <label>Password<input type="password" name="password" required ${isNew ? 'minlength="10"' : ""}></label>
     <button class="btn">${isNew ? "Register" : "Login"}</button></form>`;
-  onSubmit("#f", async ({ name, email, password }) => {
+  onSubmit("#f", async ({ name, college_id, email, password }) => {
     const data = await q(isNew
-      ? db.auth.signUp({ email, password, options: { data: { name }, emailRedirectTo: location.href.split("#")[0] } })
+      ? db.auth.signUp({ email, password, options: { data: { name, college_id }, emailRedirectTo: location.href.split("#")[0] } })
       : db.auth.signInWithPassword({ email, password }));
     if (!data.session) return flash("Email check karke account confirm karein, phir login karein.", "success");
     location.hash = "mine";
@@ -177,9 +263,12 @@ async function route() {
   if (!Object.hasOwn(pages, page)) page = "home";
   try {
     const { data: { session } } = await db.auth.getSession();
-    me = session ? await q(db.from("profiles").select("id, name, role").eq("id", session.user.id).single()) : null;
+    me = session ? await q(db.rpc("my_profile").maybeSingle()) : null;
+    if (session && !me) await db.auth.signOut({ scope: "local" });
     if (!me && !["home","login","register"].includes(page)) page = "login";
     if (page === "admin" && me.role !== "admin") page = "home";
+    if (me && !me.approved && me.role !== "admin" && page !== "home") page = "pending";
+    else if (page === "pending") page = "home";
     nav();
     await pages[page](id);
   } catch (err) { flash(err.message); }

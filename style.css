@@ -43,6 +43,7 @@ h3 { margin: 10px 0 4px; font-size: 1.05rem; }
 .btn { display: inline-block; background: var(--blue); color: #fff; border: 2px solid var(--blue); border-radius: 10px; padding: 9px 18px; font: inherit; font-weight: 600; text-decoration: none; cursor: pointer; }
 .btn.outline { background: #fff; color: var(--blue); }
 .btn.big { background: #fff; color: var(--blue); border-color: #fff; font-size: 1.1rem; }
+.btn.danger { background: #c62828; border-color: #c62828; }
 
 .form { display: flex; flex-direction: column; gap: 14px; max-width: 680px; }
 .narrow { max-width: 420px; margin-inline: auto; }
